@@ -7,7 +7,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 import homeassistant.helpers.config_validation as cv
 
@@ -30,6 +30,10 @@ from .const import (
     CONF_AA_API_KEY,
     CONF_MAX_SUGGESTIONS,
     CONF_MAX_ITERATIONS,
+    CONF_WEB_SEARCH_PROVIDER,
+    CONF_WEB_SEARCH_API_KEY,
+    CONF_SEARXNG_URL,
+    DEFAULT_WEB_SEARCH_PROVIDER,
     DEFAULT_API_URL,
     DEFAULT_MODEL,
     DEFAULT_LOG_LEVEL,
@@ -58,6 +62,9 @@ STEP_USER_DATA_SCHEMA = vol.Schema({
     vol.Optional(CONF_AA_API_KEY): cv.string,
     vol.Optional(CONF_MAX_SUGGESTIONS): cv.positive_int,
     vol.Optional(CONF_MAX_ITERATIONS): cv.positive_int,
+    vol.Optional(CONF_WEB_SEARCH_PROVIDER, default=DEFAULT_WEB_SEARCH_PROVIDER): vol.In(["auto", "duckduckgo", "tavily", "brave", "searxng", "disabled"]),
+    vol.Optional(CONF_WEB_SEARCH_API_KEY): cv.string,
+    vol.Optional(CONF_SEARXNG_URL): cv.string,
 })
 
 
@@ -142,13 +149,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle import from configuration.yaml."""
         return await self.async_step_user(import_data)
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> OptionsFlowHandler:
+        """Return the options flow handler."""
+        return OptionsFlowHandler(config_entry)
+
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Handle options flow — split into 3 steps for clarity."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         """Initialize options flow."""
-        self.config_entry = config_entry
         self._options: dict[str, Any] = {**config_entry.data, **config_entry.options}
 
     def _get(self, key: str, default=None):
@@ -165,17 +177,23 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             self._options.update(user_input)
             return await self.async_step_suggestion_phase()
 
+        temp = self._get(CONF_TEMPERATURE)
+        temp_key = vol.Optional(CONF_TEMPERATURE, default=temp) if temp is not None else vol.Optional(CONF_TEMPERATURE)
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
                 vol.Optional(CONF_API_URL, default=self._get(CONF_API_URL, DEFAULT_API_URL)): cv.string,
                 vol.Optional(CONF_MODEL, default=self._get(CONF_MODEL, DEFAULT_MODEL)): cv.string,
-                vol.Optional(CONF_TEMPERATURE, default=self._get(CONF_TEMPERATURE)): vol.Coerce(float),
+                temp_key: vol.Coerce(float),
                 vol.Optional(CONF_REASONING_EFFORT, default=self._get(CONF_REASONING_EFFORT, "")): vol.In(["", "none", "minimal", "low", "medium", "high", "xhigh"]),
                 vol.Optional(CONF_LOG_LEVEL, default=self._get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL)): vol.In(["debug", "info", "warning", "error"]),
                 vol.Optional(CONF_USAGE_TRACKING, default=self._get(CONF_USAGE_TRACKING, DEFAULT_USAGE_TRACKING)): vol.In(["stream_options", "usage", "disabled"]),
                 vol.Optional(CONF_ENABLE_CACHE_CONTROL, default=self._get(CONF_ENABLE_CACHE_CONTROL, False)): cv.boolean,
                 vol.Optional(CONF_MAX_ITERATIONS, default=self._get(CONF_MAX_ITERATIONS, 25)): cv.positive_int,
+                vol.Optional(CONF_WEB_SEARCH_PROVIDER, default=self._get(CONF_WEB_SEARCH_PROVIDER, DEFAULT_WEB_SEARCH_PROVIDER)): vol.In(["auto", "duckduckgo", "tavily", "brave", "searxng", "disabled"]),
+                vol.Optional(CONF_WEB_SEARCH_API_KEY, default=self._get(CONF_WEB_SEARCH_API_KEY, "")): cv.string,
+                vol.Optional(CONF_SEARXNG_URL, default=self._get(CONF_SEARXNG_URL, "")): cv.string,
             }),
         )
 

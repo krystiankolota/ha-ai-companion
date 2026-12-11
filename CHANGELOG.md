@@ -5,6 +5,15 @@ All notable changes to the HA AI Companion add-on will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.26.0] - 2026-12-11
+
+### Added
+- `web_search` tool for searching the public web when answering external documentation or troubleshooting questions. Works out of the box with DuckDuckGo (`web_search_provider: auto`), and supports optional Tavily, Brave Search (`web_search_api_key`), or self-hosted SearXNG (`searxng_url`), plus `disabled` mode.
+- New configuration options (`web_search_provider`, `web_search_api_key`, `searxng_url`) in both the Supervisor add-on and the HACS integration flow.
+
+### Changed
+- `fetch_url` now reads public HTTP(S) web pages (converting HTML to plain text) in addition to GitHub and Home Assistant raw docs, with SSRF protection blocking loopback, private/LAN, link-local, reserved IPs, internal hostnames, and unsafe redirect hops.
+
 ## [1.25.0] - 2026-11-10
 
 ### Changed

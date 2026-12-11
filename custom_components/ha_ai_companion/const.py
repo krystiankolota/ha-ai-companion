@@ -21,6 +21,9 @@ CONF_FAST_MODEL = "fast_model"
 CONF_AA_API_KEY = "artificial_analysis_api_key"
 CONF_MAX_SUGGESTIONS = "max_suggestions"
 CONF_MAX_ITERATIONS = "max_iterations"
+CONF_WEB_SEARCH_PROVIDER = "web_search_provider"
+CONF_WEB_SEARCH_API_KEY = "web_search_api_key"
+CONF_SEARXNG_URL = "searxng_url"
 
 # Default values
 DEFAULT_API_URL = "https://openrouter.ai/api/v1"
@@ -29,3 +32,4 @@ DEFAULT_LOG_LEVEL = "info"
 DEFAULT_USAGE_TRACKING = "stream_options"
 DEFAULT_MAX_SESSIONS = 50
 DEFAULT_MAX_SUGGESTIONS = 10
+DEFAULT_WEB_SEARCH_PROVIDER = "auto"

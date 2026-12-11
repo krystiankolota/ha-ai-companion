@@ -17,6 +17,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from src.agents.tools import AgentTools
 
+@pytest.fixture(autouse=True)
+def public_test_dns(monkeypatch):
+    async def resolve(loop, host, port, family=0, type=0, proto=0, flags=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+    import socket
+    monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", resolve)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,7 +52,9 @@ def mock_aiohttp_response(status=200, text="content", content_type="text/plain")
     resp = MagicMock()
     resp.status = status
     resp.headers = {"Content-Type": content_type}
-    resp.text = AsyncMock(return_value=text)
+    resp.content = MagicMock()
+    payload = text if isinstance(text, bytes) else text.encode()
+    resp.content.read = AsyncMock(side_effect=[payload, b""])
 
     resp_ctx = MagicMock()
     resp_ctx.__aenter__ = AsyncMock(return_value=resp)
@@ -66,12 +75,12 @@ def mock_aiohttp_response(status=200, text="content", content_type="text/plain")
 # ---------------------------------------------------------------------------
 
 class TestFetchUrlAllowlist:
-    async def test_blocked_domain_no_http_call(self):
+    async def test_private_ip_blocked_no_http_call(self):
         tools = make_tools()
         with patch("aiohttp.ClientSession") as mock_cls:
-            result = await tools.fetch_url("https://evil.com/file.txt")
+            result = await tools.fetch_url("http://127.0.0.1/file.txt")
         assert result["success"] is False
-        assert "not allowed" in result["error"].lower()
+        assert "address" in result["error"].lower() or "private" in result["error"].lower()
         mock_cls.assert_not_called()
 
     async def test_raw_githubusercontent_allowed(self):

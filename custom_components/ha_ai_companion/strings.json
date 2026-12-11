@@ -28,7 +28,10 @@
           "suggestion_max_tokens": "Max output tokens — suggestion phase (optional override)",
           "config_max_tokens": "Max output tokens — config phase (optional override)",
           "max_sessions": "Max saved conversation sessions (default: 50)",
-          "fast_model": "Fast model (optional — cheaper model for suggestions, summaries, memory)"
+          "fast_model": "Fast model (optional — cheaper model for suggestions, summaries, memory)",
+          "web_search_provider": "Web search provider",
+          "web_search_api_key": "Web search API key (optional)",
+          "searxng_url": "SearXNG URL (optional)"
         }
       }
     },
@@ -80,7 +83,10 @@
           "nodered_url": "Node-RED URL (e.g. http://homeassistant:1880)",
           "nodered_token": "Node-RED API Token (leave blank if auth disabled)",
           "nodered_flows_file": "Node-RED Flows File fallback (relative to /config)",
-          "system_prompt_file": "System Prompt File (relative to /config)"
+          "system_prompt_file": "System Prompt File (relative to /config)",
+          "web_search_provider": "Web search provider",
+          "web_search_api_key": "Web search API key (optional)",
+          "searxng_url": "SearXNG URL (optional)"
         }
       }
     }

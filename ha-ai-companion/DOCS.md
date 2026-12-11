@@ -23,6 +23,9 @@ Set these options in the add-on Configuration tab. The HACS integration presents
 | `nodered_url` | empty | Node-RED API URL |
 | `nodered_token` | empty | Node-RED API token, if required |
 | `nodered_flows_file` | empty | Path to an exported Node-RED flows JSON file |
+| `web_search_provider` | `auto` | Web search backend: `auto`, `duckduckgo`, `tavily`, `brave`, `searxng`, or `disabled` |
+| `web_search_api_key` | empty | Optional API key for Tavily (`tvly-...`) or Brave Search |
+| `searxng_url` | empty | Optional self-hosted SearXNG base URL |
 | `artificial_analysis_api_key` | empty | Optional key for additional model advisor scores |
 
 Use a provider that supports OpenAI-compatible chat completions and tool calls. The fast model uses the main model's API URL and key. If `fast_model` is empty, the main model handles those tasks.

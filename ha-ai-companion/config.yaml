@@ -1,5 +1,5 @@
 name: "HA AI Companion"
-version: "1.25.0"
+version: "1.26.0"
 slug: "ha-ai-companion"
 description: "AI-powered Home Assistant companion — manage config, dashboards, automations and memory via natural language"
 url: "https://github.com/krystiankolota/ha-ai-companion"
@@ -62,6 +62,9 @@ options:
   nodered_url: ""
   nodered_token: ""
   nodered_flows_file: ""
+  web_search_provider: "auto"
+  web_search_api_key: ""
+  searxng_url: ""
   artificial_analysis_api_key: ""
   # ── Advanced ──
   system_prompt_file: ""
@@ -81,5 +84,8 @@ schema:
   nodered_url: str?
   nodered_token: str?
   nodered_flows_file: str?
+  web_search_provider: list(auto|duckduckgo|tavily|brave|searxng|disabled)
+  web_search_api_key: password?
+  searxng_url: str?
   artificial_analysis_api_key: password?
   system_prompt_file: str?

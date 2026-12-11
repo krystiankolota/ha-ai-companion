@@ -1887,74 +1887,18 @@ class AgentTools(NavigationToolsMixin):
             return {"success": False, "error": str(e), "sessions": []}
 
     # ------------------------------------------------------------------
-    # Web fetch tools
+    # Web fetch & search tools
     # ------------------------------------------------------------------
 
-    _FETCH_ALLOWED_DOMAINS = frozenset({
-        "raw.githubusercontent.com",
-        "github.com",
-        "api.github.com",
-        "data.home-assistant.io",
-    })
-
     async def fetch_url(self, url: str, max_chars: int = 4000) -> Dict[str, Any]:
-        """
-        Fetch raw text content from a GitHub URL.
+        """Fetch public HTTP(S) web pages (HTML stripped to text) or raw text/YAML/JSON."""
+        from src.agents.web_search import fetch_public_url
+        return await fetch_public_url(url, max_chars)
 
-        Restricted to: raw.githubusercontent.com, github.com, api.github.com,
-        data.home-assistant.io. Returns truncated text if content exceeds max_chars.
-
-        Args:
-            url: Full HTTPS URL. Must be from an allowed GitHub domain.
-            max_chars: Max chars to return (default 4000, max 8000).
-
-        Returns:
-            Dict with success, content (str), url, truncated (bool).
-        """
-        import aiohttp
-        from urllib.parse import urlparse
-
-        # Domain allowlist check — never make an HTTP call for disallowed domains
-        try:
-            parsed = urlparse(url)
-            domain = parsed.netloc.lower()
-        except Exception:
-            return {"success": False, "error": "Invalid URL", "url": url}
-
-        if domain not in self._FETCH_ALLOWED_DOMAINS:
-            return {
-                "success": False,
-                "error": f"Domain '{domain}' not allowed. Only GitHub domains permitted.",
-                "url": url,
-            }
-
-        max_chars = min(max_chars, 8000)
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    url,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                    allow_redirects=True,
-                ) as resp:
-                    content_type = resp.headers.get("Content-Type", "")
-                    if resp.status != 200:
-                        return {"success": False, "error": f"HTTP {resp.status}", "url": url}
-                    # Reject binary content
-                    if content_type and not any(
-                        t in content_type for t in ("text/", "application/json", "application/yaml", "application/xml")
-                    ) and "charset" not in content_type:
-                        return {"success": False, "error": "Non-text response", "url": url}
-                    text = await resp.text(encoding="utf-8", errors="replace")
-                    truncated = len(text) > max_chars
-                    if truncated:
-                        text = text[:max_chars] + f"\n[truncated — {len(text)} total chars]"
-                    return {"success": True, "content": text, "url": url, "truncated": truncated}
-        except aiohttp.ClientError as e:
-            return {"success": False, "error": str(e), "url": url}
-        except Exception as e:
-            logger.error(f"fetch_url error: {e}")
-            return {"success": False, "error": str(e), "url": url}
+    async def web_search(self, query: str, max_results: int = 5) -> Dict[str, Any]:
+        """Search the public web via configured provider (auto: SearXNG/Tavily/Brave/DuckDuckGo)."""
+        from src.agents.web_search import search_web
+        return await search_web(query, max_results)
 
     async def learn_hacs_component(
         self,

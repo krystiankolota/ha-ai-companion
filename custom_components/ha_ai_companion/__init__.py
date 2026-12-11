@@ -32,6 +32,9 @@ from .const import (
     CONF_AA_API_KEY,
     CONF_MAX_SUGGESTIONS,
     CONF_MAX_ITERATIONS,
+    CONF_WEB_SEARCH_PROVIDER,
+    CONF_WEB_SEARCH_API_KEY,
+    CONF_SEARXNG_URL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,7 +70,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Register frontend panel
     await _register_panel(hass, entry)
 
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
     return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload integration when options change."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def _start_server(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -98,6 +108,13 @@ async def _start_server(hass: HomeAssistant, entry: ConfigEntry) -> None:
     os.environ["HA_CONFIG_DIR"] = hass.config.config_dir
     os.environ["BACKUP_DIR"] = os.path.join(hass.config.config_dir, ".ai_agent_backups")
     os.environ["LOG_LEVEL"] = config.get(CONF_LOG_LEVEL, "info")
+    os.environ["WEB_SEARCH_PROVIDER"] = (config.get(CONF_WEB_SEARCH_PROVIDER) or "auto").strip() or "auto"
+    for _key, _env in ((CONF_WEB_SEARCH_API_KEY, "WEB_SEARCH_API_KEY"), (CONF_SEARXNG_URL, "SEARXNG_URL")):
+        _value = (config.get(_key) or "").strip()
+        if _value:
+            os.environ[_env] = _value
+        else:
+            os.environ.pop(_env, None)
 
     if config.get(CONF_TEMPERATURE):
         os.environ["TEMPERATURE"] = str(config.get(CONF_TEMPERATURE))
@@ -370,180 +387,198 @@ async def _register_services(hass: HomeAssistant, entry: ConfigEntry) -> None:
     )
 
 
+def _get_active_port(hass: HomeAssistant) -> int | None:
+    """Return the active backend port from hass.data."""
+    for value in hass.data.get(DOMAIN, {}).values():
+        if isinstance(value, dict) and value.get("port"):
+            return value["port"]
+    return None
+
+
 async def _register_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Register the frontend panel."""
+    """Register the frontend panel and proxy routes (routes registered once)."""
     from homeassistant.components.http import HomeAssistantView
     from aiohttp import web
     import aiohttp
 
-    port = hass.data[DOMAIN][entry.entry_id]["port"]
+    if not hass.data[DOMAIN].get("_routes_registered"):
+        class AIConfigAgentView(HomeAssistantView):
+            """Proxy view for AI Config Agent."""
 
-    class AIConfigAgentView(HomeAssistantView):
-        """Proxy view for AI Config Agent."""
+            # Enforce HA's normal session/token auth (cookie or long-lived token) —
+            # this view proxies session history, memory files, and config
+            # read/write, so it must never be reachable without a valid HA login.
+            requires_auth = True
+            url = "/api/ha_ai_companion/{path:.*}"
+            name = "api:ha_ai_companion"
 
-        # Enforce HA's normal session/token auth (cookie or long-lived token) —
-        # this view proxies session history, memory files, and config
-        # read/write, so it must never be reachable without a valid HA login.
-        requires_auth = True
-        url = "/api/ha_ai_companion/{path:.*}"
-        name = "api:ha_ai_companion"
+            async def get(self, request, path=""):
+                """Proxy GET requests."""
+                port = _get_active_port(hass)
+                if not port:
+                    return web.Response(text="Backend unavailable", status=503)
+                async with aiohttp.ClientSession() as session:
+                    url = f"http://localhost:{port}/{path}"
+                    if request.query_string:
+                        url += f"?{request.query_string}"
 
-        async def get(self, request, path=""):
-            """Proxy GET requests."""
-            async with aiohttp.ClientSession() as session:
-                url = f"http://localhost:{port}/{path}"
-                if request.query_string:
-                    url += f"?{request.query_string}"
+                    # Copy relevant headers
+                    headers = {}
+                    for header in ['Accept', 'Accept-Encoding', 'Accept-Language']:
+                        if header in request.headers:
+                            headers[header] = request.headers[header]
 
-                # Copy relevant headers
-                headers = {}
-                for header in ['Accept', 'Accept-Encoding', 'Accept-Language']:
-                    if header in request.headers:
-                        headers[header] = request.headers[header]
+                    try:
+                        async with session.get(url, headers=headers) as resp:
+                            body = await resp.read()
 
-                try:
-                    async with session.get(url, headers=headers) as resp:
-                        body = await resp.read()
+                            # Create response and set Content-Type header directly to preserve charset
+                            response = web.Response(body=body, status=resp.status)
 
-                        # Create response and set Content-Type header directly to preserve charset
-                        response = web.Response(body=body, status=resp.status)
+                            # Copy all relevant headers from upstream response
+                            for header in ['Content-Type', 'Cache-Control', 'ETag', 'Last-Modified']:
+                                if header in resp.headers:
+                                    response.headers[header] = resp.headers[header]
 
-                        # Copy all relevant headers from upstream response
-                        for header in ['Content-Type', 'Cache-Control', 'ETag', 'Last-Modified']:
-                            if header in resp.headers:
-                                response.headers[header] = resp.headers[header]
+                            return response
+                    except Exception as err:
+                        _LOGGER.error(f"Proxy GET error for {url}: {err}")
+                        return web.Response(text=f"Proxy error: {err}", status=502)
 
-                        return response
-                except Exception as err:
-                    _LOGGER.error(f"Proxy GET error for {url}: {err}")
-                    return web.Response(text=f"Proxy error: {err}", status=502)
+            async def post(self, request, path=""):
+                """Proxy POST requests."""
+                port = _get_active_port(hass)
+                if not port:
+                    return web.Response(text="Backend unavailable", status=503)
+                data = await request.read()
+                async with aiohttp.ClientSession() as session:
+                    url = f"http://localhost:{port}/{path}"
+                    headers = {"Content-Type": request.content_type or "application/json"}
 
-        async def post(self, request, path=""):
-            """Proxy POST requests."""
-            data = await request.read()
-            async with aiohttp.ClientSession() as session:
-                url = f"http://localhost:{port}/{path}"
-                headers = {"Content-Type": request.content_type or "application/json"}
+                    try:
+                        async with session.post(url, data=data, headers=headers) as resp:
+                            content_type = resp.headers.get('Content-Type', '')
+                            if content_type.startswith('text/event-stream'):
+                                stream = web.StreamResponse(status=resp.status, headers={
+                                    'Content-Type': content_type, 'Cache-Control': 'no-cache',
+                                })
+                                await stream.prepare(request)
+                                async for chunk, _ in resp.content.iter_chunks():
+                                    await stream.write(chunk)
+                                await stream.write_eof()
+                                return stream
 
-                try:
-                    async with session.post(url, data=data, headers=headers) as resp:
-                        content_type = resp.headers.get('Content-Type', '')
-                        if content_type.startswith('text/event-stream'):
-                            stream = web.StreamResponse(status=resp.status, headers={
-                                'Content-Type': content_type, 'Cache-Control': 'no-cache',
-                            })
-                            await stream.prepare(request)
-                            async for chunk, _ in resp.content.iter_chunks():
-                                await stream.write(chunk)
-                            await stream.write_eof()
-                            return stream
+                            body = await resp.read()
 
-                        body = await resp.read()
+                            # Create response and copy headers
+                            response = web.Response(body=body, status=resp.status)
 
-                        # Create response and copy headers
-                        response = web.Response(body=body, status=resp.status)
+                            # Copy Content-Type header to preserve charset
+                            if 'Content-Type' in resp.headers:
+                                response.headers['Content-Type'] = resp.headers['Content-Type']
 
-                        # Copy Content-Type header to preserve charset
-                        if 'Content-Type' in resp.headers:
-                            response.headers['Content-Type'] = resp.headers['Content-Type']
+                            return response
+                    except Exception as err:
+                        _LOGGER.error(f"Proxy POST error for {url}: {err}")
+                        return web.Response(text=f"Proxy error: {err}", status=502)
 
-                        return response
-                except Exception as err:
-                    _LOGGER.error(f"Proxy POST error for {url}: {err}")
-                    return web.Response(text=f"Proxy error: {err}", status=502)
+        hass.http.register_view(AIConfigAgentView())
 
-    hass.http.register_view(AIConfigAgentView())
+        # Register WebSocket proxy handler
+        async def websocket_proxy(request):
+            """Proxy WebSocket connections to the FastAPI server."""
+            import aiohttp
+            from homeassistant.components.http.const import KEY_HASS_USER
 
-    # Register WebSocket proxy handler
-    async def websocket_proxy(request):
-        """Proxy WebSocket connections to the FastAPI server."""
-        import aiohttp
-        from homeassistant.components.http.const import KEY_HASS_USER
+            # This route is registered directly on the aiohttp app (not via
+            # HomeAssistantView), so HA's auth middleware still runs and stamps
+            # KEY_HASS_USER on authenticated requests, but nothing rejects an
+            # unauthenticated one automatically — check it ourselves.
+            if request.get(KEY_HASS_USER) is None:
+                return web.Response(status=401, text="Unauthorized")
 
-        # This route is registered directly on the aiohttp app (not via
-        # HomeAssistantView), so HA's auth middleware still runs and stamps
-        # KEY_HASS_USER on authenticated requests, but nothing rejects an
-        # unauthenticated one automatically — check it ourselves.
-        if request.get(KEY_HASS_USER) is None:
-            return web.Response(status=401, text="Unauthorized")
+            port = _get_active_port(hass)
+            if not port:
+                return web.Response(status=503, text="Backend unavailable")
 
-        _LOGGER.info(f"WebSocket proxy request received for path: {request.match_info.get('path', '')}")
+            _LOGGER.info(f"WebSocket proxy request received for path: {request.match_info.get('path', '')}")
 
-        # Chat messages may carry attached images (up to ~2 MB) plus history; aiohttp's default is 4 MB.
-        ws_server = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024)
-        await ws_server.prepare(request)
+            # Chat messages may carry attached images (up to ~2 MB) plus history; aiohttp's default is 4 MB.
+            ws_server = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024)
+            await ws_server.prepare(request)
 
-        # Extract path from request
-        # The path from match_info will be like "chat" when URL is /api/ha_ai_companion/ws/chat
-        # We need to prepend "ws/" to match FastAPI's route
-        path = request.match_info.get('path', '')
-        ws_url = f"ws://localhost:{port}/ws/{path}"
+            # Extract path from request
+            # The path from match_info will be like "chat" when URL is /api/ha_ai_companion/ws/chat
+            # We need to prepend "ws/" to match FastAPI's route
+            path = request.match_info.get('path', '')
+            ws_url = f"ws://localhost:{port}/ws/{path}"
 
-        _LOGGER.info(f"Connecting to upstream WebSocket: {ws_url}")
+            _LOGGER.info(f"Connecting to upstream WebSocket: {ws_url}")
 
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.ws_connect(ws_url, max_msg_size=16 * 1024 * 1024) as ws_client:
-                    _LOGGER.info("WebSocket connection established to upstream server")
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(ws_url, max_msg_size=16 * 1024 * 1024) as ws_client:
+                        _LOGGER.info("WebSocket connection established to upstream server")
 
-                    # Create bidirectional proxy
-                    async def forward_to_client():
-                        """Forward messages from FastAPI to client."""
-                        try:
-                            async for msg in ws_client:
-                                if msg.type == aiohttp.WSMsgType.TEXT:
-                                    _LOGGER.debug(f"Forwarding text to client: {msg.data[:100]}")
-                                    await ws_server.send_str(msg.data)
-                                elif msg.type == aiohttp.WSMsgType.BINARY:
-                                    await ws_server.send_bytes(msg.data)
-                                elif msg.type == aiohttp.WSMsgType.ERROR:
-                                    _LOGGER.error(f"WebSocket error from upstream: {ws_client.exception()}")
-                                    break
-                                elif msg.type == aiohttp.WSMsgType.CLOSE:
-                                    _LOGGER.info("Upstream WebSocket closed")
-                                    await ws_server.close()
-                                    break
-                        except Exception as err:
-                            _LOGGER.error(f"Error forwarding to client: {err}", exc_info=True)
+                        # Create bidirectional proxy
+                        async def forward_to_client():
+                            """Forward messages from FastAPI to client."""
+                            try:
+                                async for msg in ws_client:
+                                    if msg.type == aiohttp.WSMsgType.TEXT:
+                                        _LOGGER.debug(f"Forwarding text to client: {msg.data[:100]}")
+                                        await ws_server.send_str(msg.data)
+                                    elif msg.type == aiohttp.WSMsgType.BINARY:
+                                        await ws_server.send_bytes(msg.data)
+                                    elif msg.type == aiohttp.WSMsgType.ERROR:
+                                        _LOGGER.error(f"WebSocket error from upstream: {ws_client.exception()}")
+                                        break
+                                    elif msg.type == aiohttp.WSMsgType.CLOSE:
+                                        _LOGGER.info("Upstream WebSocket closed")
+                                        await ws_server.close()
+                                        break
+                            except Exception as err:
+                                _LOGGER.error(f"Error forwarding to client: {err}", exc_info=True)
 
-                    async def forward_to_server():
-                        """Forward messages from client to FastAPI."""
-                        try:
-                            async for msg in ws_server:
-                                if msg.type == aiohttp.WSMsgType.TEXT:
-                                    _LOGGER.debug(f"Forwarding text to server: {msg.data[:100]}")
-                                    await ws_client.send_str(msg.data)
-                                elif msg.type == aiohttp.WSMsgType.BINARY:
-                                    await ws_client.send_bytes(msg.data)
-                                elif msg.type == aiohttp.WSMsgType.ERROR:
-                                    _LOGGER.error(f"WebSocket error from client")
-                                    break
-                                elif msg.type == aiohttp.WSMsgType.CLOSE:
-                                    _LOGGER.info("Client WebSocket closed")
-                                    await ws_client.close()
-                                    break
-                        except Exception as err:
-                            _LOGGER.error(f"Error forwarding to server: {err}", exc_info=True)
+                        async def forward_to_server():
+                            """Forward messages from client to FastAPI."""
+                            try:
+                                async for msg in ws_server:
+                                    if msg.type == aiohttp.WSMsgType.TEXT:
+                                        _LOGGER.debug(f"Forwarding text to server: {msg.data[:100]}")
+                                        await ws_client.send_str(msg.data)
+                                    elif msg.type == aiohttp.WSMsgType.BINARY:
+                                        await ws_client.send_bytes(msg.data)
+                                    elif msg.type == aiohttp.WSMsgType.ERROR:
+                                        _LOGGER.error(f"WebSocket error from client")
+                                        break
+                                    elif msg.type == aiohttp.WSMsgType.CLOSE:
+                                        _LOGGER.info("Client WebSocket closed")
+                                        await ws_client.close()
+                                        break
+                            except Exception as err:
+                                _LOGGER.error(f"Error forwarding to server: {err}", exc_info=True)
 
-                    # Run both directions concurrently
-                    await asyncio.gather(
-                        forward_to_client(),
-                        forward_to_server(),
-                        return_exceptions=True
-                    )
-        except aiohttp.ClientError as err:
-            _LOGGER.error(f"WebSocket client error: {err}", exc_info=True)
-        except Exception as err:
-            _LOGGER.error(f"WebSocket proxy error: {err}", exc_info=True)
-        finally:
-            if not ws_server.closed:
-                await ws_server.close()
-            _LOGGER.info("WebSocket proxy connection closed")
+                        # Run both directions concurrently
+                        await asyncio.gather(
+                            forward_to_client(),
+                            forward_to_server(),
+                            return_exceptions=True
+                        )
+            except aiohttp.ClientError as err:
+                _LOGGER.error(f"WebSocket client error: {err}", exc_info=True)
+            except Exception as err:
+                _LOGGER.error(f"WebSocket proxy error: {err}", exc_info=True)
+            finally:
+                if not ws_server.closed:
+                    await ws_server.close()
+                _LOGGER.info("WebSocket proxy connection closed")
 
-        return ws_server
+            return ws_server
 
-    # Register WebSocket route
-    hass.http.app.router.add_get('/api/ha_ai_companion/ws/{path:.*}', websocket_proxy)
+        # Register WebSocket route
+        hass.http.app.router.add_get('/api/ha_ai_companion/ws/{path:.*}', websocket_proxy)
+        hass.data[DOMAIN]["_routes_registered"] = True
 
     # Register iframe panel that points to our proxy
     from homeassistant.components.frontend import async_register_built_in_panel

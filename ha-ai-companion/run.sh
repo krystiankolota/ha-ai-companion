@@ -20,6 +20,9 @@ export SUGGESTION_PROMPT=$(bashio::config 'suggestion_prompt' ${SUGGESTION_PROMP
 export NODERED_URL=$(bashio::config 'nodered_url' ${NODERED_URL:-})
 export NODERED_TOKEN=$(bashio::config 'nodered_token' ${NODERED_TOKEN:-})
 export NODERED_FLOWS_FILE=$(bashio::config 'nodered_flows_file' ${NODERED_FLOWS_FILE:-})
+export WEB_SEARCH_PROVIDER=$(bashio::config 'web_search_provider' ${WEB_SEARCH_PROVIDER:-auto})
+export WEB_SEARCH_API_KEY=$(bashio::config 'web_search_api_key' ${WEB_SEARCH_API_KEY:-})
+export SEARXNG_URL=$(bashio::config 'searxng_url' ${SEARXNG_URL:-})
 export ARTIFICIAL_ANALYSIS_API_KEY=$(bashio::config 'artificial_analysis_api_key' ${ARTIFICIAL_ANALYSIS_API_KEY:-})
 
 # Home Assistant configuration
