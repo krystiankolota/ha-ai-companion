@@ -62,7 +62,7 @@ Ask questions about your setup or request changes in the chat. The sidebar lists
 
 You can attach up to three images to one message. The file picker selects one image at a time. You can also paste or drop images into the chat. The browser resizes them before sending. The model must support images.
 
-The assistant uses image data only for the message that includes it. Conversation history records that a message had images, but does not store the image data.
+The assistant keeps attached images available across follow-up turns in the same conversation (up to the three most recent images per request) and shows their thumbnails when you reopen the conversation. Images are stored per session and deleted automatically when the conversation is deleted or pruned.
 
 ## Changes and approval
 

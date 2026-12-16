@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from contextlib import asynccontextmanager
@@ -22,7 +22,7 @@ from .conversations import ConversationManager
 from .tasks import TaskManager
 from .runs import RunRegistry
 
-version = "1.26.0"
+version = "1.26.1"
 
 # Configure logging
 log_level = os.getenv('LOG_LEVEL', 'info').upper()
@@ -355,7 +355,8 @@ async def chat_websocket(websocket: WebSocket):
                     })
                     continue
 
-                session_id = data.get("session_id") or f"anon-{id(websocket)}"
+                raw_session_id = data.get("session_id")
+                session_id = raw_session_id or f"anon-{id(websocket)}"
                 user_message = data.get("message", "")
                 conversation_history = data.get("conversation_history")
                 images, img_err = _validate_chat_images(data.get("images"))
@@ -363,12 +364,20 @@ async def chat_websocket(websocket: WebSocket):
                     await send_safe({"event": "error", "data": {"error": img_err}})
                     continue
 
+                image_ids: List[str] = []
+                if images and conversation_manager and raw_session_id:
+                    try:
+                        image_ids = conversation_manager.save_images(raw_session_id, images)
+                    except Exception as img_save_err:
+                        logger.warning("Failed to save chat images for %s: %s", raw_session_id, img_save_err)
+
                 ok, err = await run_registry.start(
                     session_id,
-                    stream_factory=lambda um=user_message, ch=conversation_history, sid=session_id, im=images: _agent_event_stream(um, ch, sid, im),
+                    stream_factory=lambda um=user_message, ch=conversation_history, sid=session_id, im=images, iids=image_ids: _agent_event_stream(um, ch, sid, im, iids),
                     on_finish=_make_run_persister(
-                        data.get("session_id"),
+                        raw_session_id,
                         f"{user_message}\n\n[{len(images)} image(s) were attached to this message]" if images else user_message,
+                        image_ids=image_ids,
                     ),
                 )
                 if not ok:
@@ -427,8 +436,10 @@ def _validate_chat_images(images):
     return images, None
 
 
-async def _agent_event_stream(user_message: str, conversation_history, session_id=None, images=None):
+async def _agent_event_stream(user_message: str, conversation_history, session_id=None, images=None, image_ids=None):
     """Adapt agent_system.chat_stream into normalized {event, data} messages."""
+    if image_ids:
+        yield {"event": "attachments_saved", "data": {"image_ids": image_ids}}
     async for event in agent_system.chat_stream(
         user_message=user_message,
         conversation_history=conversation_history,
@@ -441,7 +452,7 @@ async def _agent_event_stream(user_message: str, conversation_history, session_i
         yield {"event": event.get("event"), "data": event_data}
 
 
-def _make_run_persister(session_id: Optional[str], user_message: str):
+def _make_run_persister(session_id: Optional[str], user_message: str, image_ids: Optional[List[str]] = None):
     """
     Build the on_finish callback that persists run output to the session file.
 
@@ -479,15 +490,25 @@ def _make_run_persister(session_id: Optional[str], user_message: str):
             if last_user_idx is not None and _content(messages[last_user_idx]) != user_message:
                 last_user_idx = None
             if last_user_idx is not None:
+                added_ids = False
+                if image_ids and not messages[last_user_idx].get("image_ids"):
+                    messages[last_user_idx] = {**messages[last_user_idx], "image_ids": image_ids}
+                    added_ids = True
                 # Only a final text answer counts: the frontend autosaves
                 # intermediate tool_calls messages mid-run.
                 if any(
                     m.get("role") == "assistant" and _content(m) and not m.get("tool_calls")
                     for m in messages[last_user_idx + 1:]
                 ):
+                    if added_ids:
+                        title = (session or {}).get("title") or user_message[:60].strip() or "New conversation"
+                        await conversation_manager.save_session(session_id, title, messages)
                     return
             else:
-                messages.append({"role": "user", "content": user_message})
+                user_entry: Dict[str, Any] = {"role": "user", "content": user_message}
+                if image_ids:
+                    user_entry["image_ids"] = image_ids
+                messages.append(user_entry)
             messages.append({"role": "assistant", "content": assistant_text})
 
             title = (session or {}).get("title") or user_message[:60].strip() or "New conversation"
@@ -651,6 +672,22 @@ async def load_session(session_id: str):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
+
+
+@app.get("/api/sessions/{session_id}/images/{image_id}")
+async def get_session_image(session_id: str, image_id: str):
+    """Serve a saved image attachment scoped to a session."""
+    if not conversation_manager:
+        raise HTTPException(status_code=503, detail="Conversation manager not initialized")
+    loaded = conversation_manager.load_image_bytes(session_id, image_id)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="Image not found")
+    raw, mime = loaded
+    return Response(
+        content=raw,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @app.put("/api/sessions/{session_id}")

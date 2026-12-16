@@ -221,3 +221,59 @@ class TestPruning:
         ids = [s["id"] for s in sessions]
         assert "s0" not in ids  # oldest pruned
         assert "s3" in ids      # newest kept
+
+
+class TestSessionImages:
+    PNG_URL = "data:image/png;base64,iVBORw0KGgo="
+
+    def test_save_and_load_roundtrip(self, mgr):
+        ids = mgr.save_images("s1", [self.PNG_URL])
+        assert len(ids) == 1
+        assert ids[0].endswith(".png")
+        raw, mime = mgr.load_image_bytes("s1", ids[0])
+        assert mime == "image/png" and raw.startswith(b"\x89PNG")
+        assert mgr.load_image_data_url("s1", ids[0]) == self.PNG_URL
+
+    def test_rejects_traversal_and_invalid_ids(self, mgr):
+        ids = mgr.save_images("s1", [self.PNG_URL])
+        for bad in ("../s1.png", "..\\s1.png", "foo.svg", "not-hex-id.png", ""):
+            assert mgr.load_image_bytes("s1", bad) is None
+            assert mgr.load_image_data_url("s1", bad) is None
+        # Cross-session isolation
+        assert mgr.load_image_bytes("s2", ids[0]) is None
+        assert mgr.load_image_data_url("s2", ids[0]) is None
+
+    async def test_delete_session_removes_images_dir(self, mgr):
+        await mgr.save_session("s1", "Chat", _msgs(("user", "hi")))
+        ids = mgr.save_images("s1", [self.PNG_URL])
+        assert mgr._images_dir("s1").exists()
+        assert await mgr.delete_session("s1") is True
+        assert not mgr._images_dir("s1").exists()
+        assert mgr.load_image_bytes("s1", ids[0]) is None
+
+    async def test_prune_and_prune_sync_remove_images_dir(self, mgr, tmp_path):
+        for i in range(4):
+            time.sleep(0.02)
+            await mgr.save_session(f"s{i}", "t", _msgs(("user", str(i))))
+            mgr.save_images(f"s{i}", [self.PNG_URL])
+        assert not mgr._images_dir("s0").exists()
+        assert mgr._images_dir("s3").exists()
+
+        # Startup _prune_sync on a fresh dir with max_sessions=1
+        d = tmp_path / "sync_prune"
+        d.mkdir()
+        for i in range(2):
+            time.sleep(0.02)
+            (d / f"p{i}.json").write_text(json.dumps({"id": f"p{i}", "title": "t", "messages": []}))
+            img_dir = d / f"p{i}_images"
+            img_dir.mkdir()
+            (img_dir / "0123456789abcdef.png").write_bytes(b"x")
+        ConversationManager(sessions_dir=str(d), max_sessions=1)
+        assert not (d / "p0_images").exists()
+        assert (d / "p1_images").exists()
+
+    def test_enforces_max_images_per_session(self, mgr):
+        for i in range(15):
+            time.sleep(0.005)
+            mgr.save_images("s1", [self.PNG_URL])
+        assert len(list(mgr._images_dir("s1").iterdir())) == 12

@@ -1313,6 +1313,7 @@ fetch_url rules (CRITICAL — prevents infinite loops):
 
             # Track the starting point for new messages (after history)
             history_length = 1  # system message
+            history_has_images = False
             if conversation_history:
                 # Token diet: truncate tool payloads from turns older than the
                 # last completed one — they're re-billed every iteration otherwise.
@@ -1320,11 +1321,44 @@ fetch_url rules (CRITICAL — prevents infinite loops):
                 conversation_history = truncate_old_tool_content(
                     drop_unpaired_tool_messages(conversation_history)
                 )
+                # Rehydrate recent session images into their original user messages
+                # (up to 3 total images per request, prioritizing current turn).
+                rehydrated_by_idx: Dict[int, List[str]] = {}
+                history_img_budget = max(0, 3 - len(images or []))
+                if history_img_budget > 0 and session_id and self.conversation_manager:
+                    for idx in range(len(conversation_history) - 1, -1, -1):
+                        if history_img_budget <= 0:
+                            break
+                        h_msg = conversation_history[idx]
+                        img_ids = h_msg.get("image_ids") if h_msg.get("role") == "user" else None
+                        if not isinstance(img_ids, list) or not img_ids:
+                            continue
+                        urls: List[str] = []
+                        for img_id in img_ids:
+                            if not isinstance(img_id, str) or history_img_budget <= 0:
+                                continue
+                            data_url = self.conversation_manager.load_image_data_url(session_id, img_id)
+                            if data_url:
+                                urls.append(data_url)
+                                history_img_budget -= 1
+                        if urls:
+                            rehydrated_by_idx[idx] = urls
+                history_has_images = bool(rehydrated_by_idx)
+
                 # Add conversation history
                 # Mark the last message in history for caching if there's substantial history
                 for idx, msg in enumerate(conversation_history):
                     # Remap any deprecated tool names before replaying history
                     msg = _normalize_history_msg(msg)
+                    if "image_ids" in msg:
+                        msg = {k: v for k, v in msg.items() if k != "image_ids"}
+                    if idx in rehydrated_by_idx and isinstance(msg.get("content"), str):
+                        msg = {
+                            **msg,
+                            "content": [{"type": "text", "text": msg["content"]}] + [
+                                {"type": "image_url", "image_url": {"url": u}} for u in rehydrated_by_idx[idx]
+                            ],
+                        }
                     is_last_history_msg = (idx == len(conversation_history) - 1)
                     if self.enable_cache_control and is_last_history_msg and len(conversation_history) >= 3:
                         # Cache the conversation history at this breakpoint
@@ -1922,6 +1956,7 @@ fetch_url rules (CRITICAL — prevents infinite loops):
                 and not _has_write_intent_flag
                 and len(user_message) < 240
                 and not images
+                and not history_has_images
                 and self.suggestion_client is not None
                 and self.suggestion_model != self.config_model
             )
@@ -1981,39 +2016,26 @@ fetch_url rules (CRITICAL — prevents infinite loops):
                 safe_messages = (self._blockify_cache_control(self._strip_excess_cache_control(messages))
                                  if self.enable_cache_control else messages)
 
-                # Plan-before-act (P0-2): on the very first call, force Gemini-family
-                # models to emit a planning text response before calling any tools.
-                # Claude-family models receive the instruction via system prompt (Tier A+).
+                # Plan-before-act: Tier B (tool_choice=none on iter 1) was removed because
+                # it terminated Gemini write-intent turns at iter 1 with no tool calls.
+                # Always bind tools on iter 1; Claude-family models keep the Tier A+ nudge below.
                 _is_text_first = _is_text_first_family(active_model)
-                _force_text_first = (
-                    iteration == 1
-                    and not has_tool_results
-                    and _is_text_first
-                    and _has_write_intent_flag
-                )
-                if _force_text_first:
-                    logger.info("[PLAN] Tier B: tool_choice=none on iter 1 (text-first family + write intent)")
 
                 # Call OpenAI API with streaming
-                # When forcing text-first (Tier B), omit tools entirely — passing tools=[...]
-                # with tool_choice="none" is redundant and may cause provider validation errors.
                 _sz = [len(json.dumps(m, default=str)) for m in messages]
                 logger.info(
                     "[CTX] iter=%d system=%d tools=%d history=%d turn=%d max_tool=%d",
-                    iteration, _sz[0], 0 if _force_text_first else _tools_chars,
+                    iteration, _sz[0], _tools_chars,
                     sum(_sz[1:turn_start]), sum(_sz[turn_start:]),
                     max((s for s, m in zip(_sz, messages) if m.get("role") == "tool"), default=0),
                 )
                 api_params = {
                     "model": active_model,
                     "messages": safe_messages,
+                    "tools": tools,
+                    "tool_choice": "auto",
                     "stream": True
                 }
-                if _force_text_first:
-                    api_params["tool_choice"] = "none"
-                else:
-                    api_params["tools"] = tools
-                    api_params["tool_choice"] = "auto"
 
                 # Add usage tracking based on per-phase mode
                 active_usage_tracking = self.config_usage_tracking if _use_config else self.suggestion_usage_tracking
@@ -2628,7 +2650,7 @@ fetch_url rules (CRITICAL — prevents infinite loops):
             else:
                 logger.error(f"Agent streaming error: {e}", exc_info=True)
                 _err = str(e)
-                if images and "image" in _err.lower():
+                if (images or history_has_images) and "image" in _err.lower():
                     _err = f"The model {turn_model or self.model} does not accept images. Pick a vision-capable model or send text only. ({_err[:200]})"
                 yield {
                     "event": "error",
@@ -2681,6 +2703,11 @@ fetch_url rules (CRITICAL — prevents infinite loops):
             m2 = {k: v for k, v in m.items() if k != "cache_control"}
             if isinstance(m2.get("content"), str) and m2["content"]:
                 m2["content"] = [{"type": "text", "text": m2["content"], "cache_control": m["cache_control"]}]
+            elif isinstance(m2.get("content"), list) and m2["content"]:
+                blocks = list(m2["content"])
+                if isinstance(blocks[-1], dict):
+                    blocks[-1] = {**blocks[-1], "cache_control": m["cache_control"]}
+                m2["content"] = blocks
             out.append(m2)
         return out
 

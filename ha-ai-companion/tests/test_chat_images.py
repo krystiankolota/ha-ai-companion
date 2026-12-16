@@ -31,3 +31,26 @@ def test_rejects_too_many_wrong_type_and_too_large():
 def test_trailing_newline_rejected():
     assert _validate_chat_images([OK + "\n"])[1]
 
+
+def test_get_session_image_endpoint_serves_and_validates(tmp_path, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    import src.main as main
+    from src.conversations.manager import ConversationManager
+
+    cm = ConversationManager(sessions_dir=str(tmp_path))
+    monkeypatch.setattr(main, "conversation_manager", cm)
+    img_id = cm.save_images("sess-1", [OK])[0]
+
+    resp = asyncio.run(main.get_session_image("sess-1", img_id))
+    assert resp.status_code == 200
+    assert resp.media_type == "image/png"
+    assert resp.body.startswith(b"\x89PNG")
+
+    for bad_sess, bad_id in [("sess-2", img_id), ("sess-1", "../x.png"), ("sess-1", "0123456789abcdef.png")]:
+        try:
+            asyncio.run(main.get_session_image(bad_sess, bad_id))
+            assert False, "Expected 404"
+        except HTTPException as exc:
+            assert exc.status_code == 404
+

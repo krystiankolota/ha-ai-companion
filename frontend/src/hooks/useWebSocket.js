@@ -188,6 +188,12 @@ export function useWebSocket(dispatch, getConversationHistory, onAutoSave, getSe
     }
 
     try {
+      if (eventType === 'attachments_saved') {
+        if (Array.isArray(data?.image_ids) && data.image_ids.length) {
+          dispatch({ type: Actions.ATTACH_IMAGE_IDS, payload: { imageIds: data.image_ids } })
+        }
+        return
+      }
       if (eventType === 'resumed') {
         console.log('Run resumed:', data)
         // The replay may already have delivered `complete` (pump runs before
@@ -510,6 +516,10 @@ export function useWebSocket(dispatch, getConversationHistory, onAutoSave, getSe
     if (!text || !text.trim()) return
     resumeGenRef.current++
 
+    // Snapshot prior history BEFORE PUSH_TO_HISTORY (React state updates async,
+    // so reading after dispatch when WS is already open would slice off the last reply).
+    const priorHistory = (getConversationHistory() || []).filter(m => m.role !== 'system_info')
+
     // Add user message to display (thumbnails live only in this view, never in saved history)
     dispatch({
       type: Actions.ADD_DISPLAY_MESSAGE,
@@ -549,7 +559,6 @@ export function useWebSocket(dispatch, getConversationHistory, onAutoSave, getSe
       }
 
       // Send — filter system_info messages (display-only, never sent to LLM)
-      const history = getConversationHistory()
       const sessionId = typeof getSessionId === 'function' ? getSessionId() : null
       if (sessionId) {
         activeRunRef.current = sessionId
@@ -560,7 +569,7 @@ export function useWebSocket(dispatch, getConversationHistory, onAutoSave, getSe
         type: 'chat',
         message: text,
         session_id: sessionId,
-        conversation_history: history.slice(0, -1).filter(m => m.role !== 'system_info'),
+        conversation_history: priorHistory,
         ...(images.length ? { images } : {}),
       }))
 

@@ -24,14 +24,17 @@ function findToolName(messages, toolCallId) {
 }
 
 // Helper: build displayMessages from conversation history (for session replay)
-function buildDisplayMessages(history) {
+function buildDisplayMessages(history, sessionId = null) {
   const msgs = []
   let id = 0
   const nextId = () => String(++id)
 
   for (const msg of history) {
     if (msg.role === 'user') {
-      msgs.push({ id: nextId(), type: 'user', content: msg.content })
+      const images = sessionId && Array.isArray(msg.image_ids) && msg.image_ids.length
+        ? msg.image_ids.map(imgId => `api/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(imgId)}`)
+        : undefined
+      msgs.push({ id: nextId(), type: 'user', content: msg.content, ...(images ? { images } : {}) })
     } else if (msg.role === 'assistant') {
       if (msg.content) {
         msgs.push({ id: nextId(), type: 'assistant', content: msg.content, isStreaming: false })
@@ -82,7 +85,7 @@ export function useSessions() {
               payload: {
                 id: lastId,
                 messages,
-                displayMessages: buildDisplayMessages(messages),
+                displayMessages: buildDisplayMessages(messages, lastId),
               },
             })
           } catch (e) {
@@ -138,7 +141,7 @@ export function useSessions() {
     try {
       const session = await getSession(sessionId)
       const messages = session.messages || []
-      const displayMessages = buildDisplayMessages(messages)
+      const displayMessages = buildDisplayMessages(messages, sessionId)
 
       dispatch({
         type: Actions.SELECT_SESSION,

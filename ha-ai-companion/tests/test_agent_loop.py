@@ -320,6 +320,99 @@ def test_image_turn_never_routes_to_fast_model(agent, monkeypatch):
     assert main.requests and not cheap.requests
 
 
+def test_gemini_write_intent_with_image_binds_tools_on_iter1(agent, monkeypatch):
+    monkeypatch.setenv("OPENAI_MODEL", "google/gemini-4-neon")
+    fake = FakeClient([
+        _call("patch_config_block", {"file_path": "automations.yaml", "anchor": "automations[alias=morning LIGHT]",
+                                     "new_block": "id: '1'\nalias: Morning light\ntrigger: []\naction: []\n"}),
+        _final("Updated."),
+    ])
+
+    async def go():
+        a = agent()
+        a.client = a.suggestion_client = a.config_client = fake
+        return [e async for e in a.chat_stream(
+            "Based on screenshot can you update my gas prices?", [], session_id="sess-gem", images=[IMG]
+        )]
+    events = asyncio.run(go())
+    assert fake.requests[0]["tool_choice"] == "auto" and fake.requests[0].get("tools")
+    assert len(fake.requests) == 2
+    assert events[-1]["event"] == "complete"
+
+
+def test_history_images_rehydrated_and_capped(agent, tmp_path):
+    from src.conversations.manager import ConversationManager
+    cm = ConversationManager(sessions_dir=str(tmp_path))
+    img1 = "data:image/png;base64,iVBORw0KGgo="
+    img2 = "data:image/jpeg;base64,/9j/4AAQ"
+    img3 = "data:image/webp;base64,UklGRg=="
+    id1 = cm.save_images("sess-1", [img1])[0]
+    id23 = cm.save_images("sess-1", [img2, img3])
+
+    fake = FakeClient([_final("Got it.")])
+    history = [
+        {"role": "user", "content": "turn 1", "image_ids": [id1]},
+        {"role": "assistant", "content": "answer 1"},
+        {"role": "user", "content": "turn 2", "image_ids": id23},
+        {"role": "assistant", "content": "answer 2"},
+    ]
+
+    async def go():
+        a = agent(conversation_manager=cm)
+        a.client = a.suggestion_client = a.config_client = fake
+        return [e async for e in a.chat_stream("follow up", history, session_id="sess-1", images=[IMG])]
+
+    events = asyncio.run(go())
+    assert events[-1]["event"] == "complete"
+    sent_msgs = fake.requests[0]["messages"]
+    # image_ids must be stripped from every message sent to the provider
+    assert all("image_ids" not in m for m in sent_msgs)
+    # Current turn has 1 image, so history budget = 2 (turn 2's 2 images; turn 1's image skipped)
+    u1, u2, u3 = [m for m in sent_msgs if m.get("role") == "user"]
+    assert isinstance(u1["content"], str)
+    assert isinstance(u2["content"], list) and len(u2["content"]) == 3
+    assert u2["content"][1]["image_url"]["url"] == img2
+    assert u2["content"][2]["image_url"]["url"] == img3
+    assert isinstance(u3["content"], list) and u3["content"][1]["image_url"]["url"] == IMG
+
+
+def test_history_invalid_image_ids_degrade_cleanly_and_skip_cheap_routing(agent, monkeypatch, tmp_path):
+    from src.conversations.manager import ConversationManager
+    monkeypatch.setenv("COMPLEXITY_ROUTING", "on")
+    cm = ConversationManager(sessions_dir=str(tmp_path))
+    valid_id = cm.save_images("sess-1", [IMG])[0]
+    main, cheap = FakeClient([_final("main")]), FakeClient([_final("cheap")])
+    history = [
+        {"role": "user", "content": "look", "image_ids": ["../bad.png", valid_id]},
+        {"role": "assistant", "content": "ok"},
+    ]
+
+    async def go():
+        a = agent(conversation_manager=cm)
+        a.client = a.config_client = main
+        a.suggestion_client, a.suggestion_model = cheap, "cheap/model"
+        return [e async for e in a.chat_stream("what else?", history, session_id="sess-1")]
+
+    events = asyncio.run(go())
+    assert events[-1]["event"] == "complete"
+    assert main.requests and not cheap.requests
+    u1 = [m for m in main.requests[0]["messages"] if m.get("role") == "user"][0]
+    assert len(u1["content"]) == 2 and u1["content"][1]["image_url"]["url"] == IMG
+
+
+def test_blockify_cache_control_handles_multimodal_list():
+    msgs = [
+        {
+            "role": "user",
+            "content": [{"type": "text", "text": "hi"}, {"type": "image_url", "image_url": {"url": IMG}}],
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+    out = AgentSystem._blockify_cache_control(msgs)
+    assert "cache_control" not in out[0]
+    assert out[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+
 # --- generate_suggestions: bounded read-only tool loop -------------------------
 
 class _JsonClient:

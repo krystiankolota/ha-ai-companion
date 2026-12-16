@@ -43,6 +43,7 @@ export const Actions = {
   SET_CHAT_PREFILL: 'SET_CHAT_PREFILL',
   UPDATE_BREADCRUMBS: 'UPDATE_BREADCRUMBS',
   APPEND_BREADCRUMB_STEPS: 'APPEND_BREADCRUMB_STEPS',
+  ATTACH_IMAGE_IDS: 'ATTACH_IMAGE_IDS',
 }
 
 export function reducer(state, action) {
@@ -234,6 +235,19 @@ export function reducer(state, action) {
           m.id === id ? { ...m, steps: [...m.steps, ...steps] } : m
         ),
       }
+    }
+
+    case Actions.ATTACH_IMAGE_IDS: {
+      const imageIds = action.payload?.imageIds
+      if (!Array.isArray(imageIds) || !imageIds.length) return state
+      const idx = [...state.conversationHistory].reverse().findIndex(m => m.role === 'user')
+      if (idx === -1) return state
+      const targetIdx = state.conversationHistory.length - 1 - idx
+      const target = state.conversationHistory[targetIdx]
+      if (Array.isArray(target.image_ids) && target.image_ids.length) return state
+      const next = [...state.conversationHistory]
+      next[targetIdx] = { ...target, image_ids: imageIds }
+      return { ...state, conversationHistory: next }
     }
 
     default:

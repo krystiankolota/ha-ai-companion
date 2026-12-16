@@ -5,6 +5,13 @@ All notable changes to the HA AI Companion add-on will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.26.1] - 2026-12-16
+
+### Fixed
+- Gemini models no longer stop after a single planning sentence on write-intent messages (`tool_choice="none"` Tier B gate removed from `chat_stream`; tools are now bound on iteration 1).
+- Attached images now stay available to the assistant across follow-up turns in the same conversation (stored per session, rehydrated up to 3 recent images per request, and cleaned up when the conversation is deleted or pruned), and their thumbnails reappear when reopening a conversation.
+- Follow-up chat turns no longer drop the assistant's most recent reply from conversation history when the WebSocket is already open.
+
 ## [1.26.0] - 2026-12-11
 
 ### Added
